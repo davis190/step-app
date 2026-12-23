@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from stepchallenge import db, people
 from stepchallenge.domain import weeks
@@ -181,6 +181,24 @@ def set_week_thread(w: date, channel: str, ts: str, *, intro: str | None = None)
 def missing(w: date) -> list[people.Person]:
     ents = (get_week(w) or {}).get("entries") or {}
     return [p for p in people.all_people() if p.key not in ents]
+
+
+def open_weeks(last: date, *, lookback: int = 12) -> list[dict]:
+    """Finished weeks (up to `last`, newest first) someone still hasn't entered — at most `lookback` weeks back,
+    never before the first week anyone ever entered. → [{week_end, entered: {person: steps}, missing: [person]}]"""
+    keys = [p.key for p in people.all_people()]
+    ever = [w for y in seasons() for w in (r["week_end"] for r in all_weeks(y))]
+    if not ever or not keys:
+        return []
+    first = max(date.fromisoformat(min(ever)), last - timedelta(weeks=lookback - 1))
+    out = []
+    for w in reversed(weeks.weeks_between(first, last)):
+        ents = (get_week(w) or {}).get("entries") or {}
+        miss = [k for k in keys if k not in ents]
+        if miss:
+            out.append({"week_end": w.isoformat(), "entered": {k: int(v["steps"]) for k, v in ents.items()},
+                        "missing": miss})
+    return out
 
 
 def gaps(person: str, before: date, season: int) -> list[date]:

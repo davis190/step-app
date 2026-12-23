@@ -24,7 +24,7 @@ function Dashboard({ view }: { view: "season" | "weeks" | "alltime" }) {
   return (
     <div className="shell">
       <header className="top">
-        <span className="brand">Step Challenge</span>
+        <span className="brand"><img src="/favicon.svg" alt="" width="22" height="22" />Step Challenge</span>
         <nav>
           <NavLink to="/" end>Season</NavLink>
           <NavLink to="/weeks">Weeks</NavLink>
@@ -42,8 +42,8 @@ function Dashboard({ view }: { view: "season" | "weeks" | "alltime" }) {
       )}
       <main className={season.loading || all.loading ? "refreshing" : ""}>
         {err && <p className="error">{err}</p>}
-        {view === "season" && season.data && <Season s={season.data} />}
-        {view === "weeks" && season.data && <Weeks s={season.data} />}
+        {view === "season" && season.data && me.data && <Season s={season.data} me={me.data} />}
+        {view === "weeks" && season.data && me.data && <Weeks s={season.data} me={me.data} />}
         {view === "alltime" && all.data && <AllTime a={all.data} />}
         {!err && !season.data && !all.data && <p className="muted">Loading…</p>}
       </main>

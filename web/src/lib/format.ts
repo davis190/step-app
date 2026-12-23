@@ -45,3 +45,7 @@ export const weekTick = (end: string) => day(weekStart(end));
 
 export const month = (ym: string) => MONTHS[Number(ym.split("-")[1]) - 1];
 export const plural = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+
+/** A score gap in goal-days (1.00 = one full day of your daily goal). */
+export const gd = (x: number | null | undefined) =>
+  x == null ? "—" : `${Math.abs(x).toFixed(2)} goal-day${Math.abs(x) === 1 ? "" : "s"}`;

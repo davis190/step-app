@@ -33,8 +33,10 @@ Decisions: `docs/DECISIONS.md`. Sister projects (keep patterns aligned): `/Users
     resources, copied from healthagent), `ops_notifier`
   - `people.py` (PERSON rows), `state.py` (event claims, proposals), `messages.py` (all Slack text), `usage.py`
 - `web/` — React + Vite + TS dashboard (Season, Weeks, All time). Charts are hand-rolled SVG following the dataviz
-  rules: person color = palette slot by registration order (never by rank), crosshair tooltips, table view on
-  every chart, dashed labelled reference lines, light + dark.
+  rules: person color by registration order (never by rank) — Clayton green, Ashley violet (the spreadsheet's
+  colors; reference-palette slots 6/7, validated as a pair), crosshair tooltips, table view on every chart, dashed
+  labelled reference lines, light + dark. Margins on the dashboard are in goal-days (score gap; 1.00 = one day of
+  your goal); Slack keeps steps.
 - `infra/` — `template.yaml` (app), `pipeline.yaml` (CI/CD), `buildspec.yml`
 - `scripts/` — `setup_people.py`, `import_sheet.py`, `dev_api.py` (local dashboard data); `slack/manifest.yaml`
 - `evals/` — `run.py` + `cases/text.yaml`; screenshot cases in git-ignored `evals/private/`

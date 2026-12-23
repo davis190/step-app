@@ -1,8 +1,10 @@
 import ChartCard from "../components/ChartCard";
 import LineChart from "../components/LineChart";
+import Scoreline from "../components/Scoreline";
 import Tile from "../components/Tile";
 import { compact, day, n, plural, sc, week } from "../lib/format";
-import { nameOf, seriesVar } from "../lib/people";
+import PersonName from "../components/PersonName";
+import { seriesVar } from "../lib/people";
 import type { AllTime as A } from "../lib/types";
 
 export default function AllTime({ a }: { a: A }) {
@@ -15,12 +17,12 @@ export default function AllTime({ a }: { a: A }) {
   return (
     <div className="page">
       <section className="hero card">
-        <div className="eyebrow">All time · {plural(a.seasons.length, "season")}</div>
-        <div className="hero-figure">
-          {keys.map((k, i) => <span key={k}>{i > 0 && <span className="dash"> – </span>}{h[k]}</span>)}
-          {h.ties > 0 && <span className="hero-ties"> ({plural(h.ties, "tie")})</span>}
+        <div className="eyebrow">All time · weeks won across {plural(a.seasons.length, "season")}</div>
+        <Scoreline people={ppl} counts={h} ties={h.ties} />
+        <div className="hero-sub">
+          Seasons won: {ppl.map((p) => `${p.name} ${a.seasons.filter((s) => s.leader === p.key && s.year < Number(thisYear)).length}`).join(" · ")}
+          {" "}(not counting {thisYear}, still in progress).
         </div>
-        <div className="hero-sub">Head to head, {ppl.map((p) => p.name).join(" – ")}</div>
       </section>
 
       <div className="tiles-2">
@@ -28,11 +30,11 @@ export default function AllTime({ a }: { a: A }) {
           <section className="card person" key={p.key}>
             <h2><span className="swatch" style={{ background: seriesVar(ppl, p.key) }} aria-hidden="true" />{p.name}</h2>
             <div className="tiles">
-              <Tile label="Lifetime steps" value={compact(a.total_steps[p.key])} />
+              <Tile label="Lifetime steps" value={compact(a.total_steps[p.key])} note={n(a.total_steps[p.key])} />
               <Tile label="Distance" value={`≈ ${n(a.miles[p.key])} mi`} note="estimated" />
-              <Tile label="Best week ever" value={compact(a.best_week_ever[p.key]?.steps ?? 0)}
+              <Tile label="Best week ever" value={n(a.best_week_ever[p.key]?.steps)}
                     note={a.best_week_ever[p.key] ? week(a.best_week_ever[p.key].week_end, true) : undefined} />
-              <Tile label="Longest streak" value={`${a.longest_streak_ever[p.key]?.length ?? 0}`}
+              <Tile label="Longest win streak" value={plural(a.longest_streak_ever[p.key]?.length ?? 0, "week")}
                     note={a.longest_streak_ever[p.key] ? `ended ${day(a.longest_streak_ever[p.key].end, true)}` : "weeks won in a row"} />
             </div>
           </section>
@@ -44,18 +46,18 @@ export default function AllTime({ a }: { a: A }) {
         <div className="table-wrap">
           <table className="data">
             <thead>
-              <tr><th>Season</th><th>Weeks</th>{ppl.map((p) => <th key={p.key}>{p.name} wins</th>)}<th>Ties</th>
-                {ppl.map((p) => <th key={`s${p.key}`}>{p.name} score</th>)}
-                {ppl.map((p) => <th key={`t${p.key}`}>{p.name} steps</th>)}<th>Winner</th></tr>
+              <tr><th>Season</th><th>Winner</th>{ppl.map((p) => <th key={p.key}><PersonName people={ppl} k={p.key} /><span className="wide-only"> wins</span></th>)}<th>Ties</th>
+                {ppl.map((p) => <th key={`s${p.key}`} className="wide-only">{p.name} avg score</th>)}
+                {ppl.map((p) => <th key={`t${p.key}`} className="wide-only">{p.name} steps</th>)}</tr>
             </thead>
             <tbody>
               {[...a.seasons].reverse().map((s) => (
                 <tr key={s.year}>
-                  <td>{s.year}</td><td>{s.weeks}</td>
+                  <td>{s.year}{String(s.year) === thisYear && <span className="muted"> · so far</span>}</td>
+                  <td>{s.leader ? <PersonName people={ppl} k={s.leader} /> : "Tied"}</td>
                   {keys.map((k) => <td key={k}>{s.wins[k]}</td>)}<td>{s.ties || ""}</td>
-                  {keys.map((k) => <td key={`s${k}`}>{sc(s.season_score[k])}</td>)}
-                  {keys.map((k) => <td key={`t${k}`}>{n(s.total_steps[k])}</td>)}
-                  <td>{s.leader ? nameOf(ppl, s.leader) : "Tied"}</td>
+                  {keys.map((k) => <td key={`s${k}`} className="wide-only">{sc(s.season_score[k])}</td>)}
+                  {keys.map((k) => <td key={`t${k}`} className="wide-only">{n(s.total_steps[k])}</td>)}
                 </tr>
               ))}
             </tbody>
@@ -64,7 +66,7 @@ export default function AllTime({ a }: { a: A }) {
       </section>
 
       {lastYear && ppl.map((p) => (
-        <ChartCard key={p.key} title={`${p.name}: ${thisYear} vs ${lastYear}`} sub="Weekly steps by week of the season"
+        <ChartCard key={p.key} title={`${p.name}: ${thisYear} vs ${lastYear}`} sub={`Weekly steps, week by week — ${thisYear} solid, ${lastYear} dashed`}
                    table={{ columns: ["Week", thisYear, lastYear],
                             rows: a.yoy.map((r) => [r.week, r.by_year[thisYear]?.steps[p.key] ?? "—",
                                                      r.by_year[lastYear]?.steps[p.key] ?? "—"]) }}>

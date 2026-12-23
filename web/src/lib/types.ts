@@ -3,7 +3,11 @@ export interface PersonRef { key: string; name: string }
 export interface Me {
   person: string; name: string; people: PersonRef[]; seasons: number[];
   today: string; timezone: string; latest_week: string;
+  open_weeks: OpenWeek[];
 }
+
+/** A finished week someone hasn't entered yet (newest first). */
+export interface OpenWeek { week_end: string; entered: Record<string, number>; missing: string[] }
 
 export type ByPerson<T> = Record<string, T>;
 

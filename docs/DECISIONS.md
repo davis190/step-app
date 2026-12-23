@@ -39,3 +39,7 @@
   message is edited to show who's in; the result is a thread reply also sent to the channel. In a thread, a total
   with no week is that week's; an explicit week in the message still wins. A dateless screenshot uses the thread's
   week. `/steps thread <date>` opens one for an older week (used for the missing Dec 6–12 / Dec 13–19 weeks).
+- **Dashboard design review (2026-12-22).** Opens on the answer: a named scoreline ("Clayton 25 – 24 Ashley"),
+  a one-line "how it works", the last result and the weeks still to enter (`open_weeks` on /api/me). Four
+  headline stats per person, the rest under "More stats". Three charts instead of five (race, every week with a
+  Score/Steps toggle, margins). Margins in goal-days. Green/violet like the spreadsheet. Weeks table fits a phone.

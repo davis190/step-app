@@ -1,7 +1,7 @@
 """Web dashboard API (API Gateway HTTP API + Cognito JWT authorizer → Lambda). Read-only.
 
 The caller must be a participant (verified Google email on a PERSON row). Routes:
-  GET /api/me                 → {person, name, people, seasons, today, timezone}
+  GET /api/me                 → {person, name, people, seasons, today, timezone, latest_week, open_weeks}
   GET /api/season/<year>      → domain.stats.season (weeks, standings, records, months, streaks)
   GET /api/alltime            → domain.stats.all_time (seasons, head-to-head, year over year)
 Logs carry route, status and duration only.
@@ -51,7 +51,8 @@ def route(method: str, path: str, p: people.Person) -> dict:
     if path == "/api/me":
         return {"person": p.key, "name": p.name, "people": stats_service.people_dicts(),
                 "seasons": ledger.seasons(), "today": today.isoformat(), "timezone": tz,
-                "latest_week": weeks.latest_closed(today).isoformat()}
+                "latest_week": weeks.latest_closed(today).isoformat(),
+                "open_weeks": ledger.open_weeks(weeks.latest_closed(today))}
     if m := re.fullmatch(r"/api/season/(\d{4})", path):
         year = int(m.group(1))
         if year not in ledger.seasons():
