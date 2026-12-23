@@ -1,0 +1,46 @@
+# Slack app manifest — https://api.slack.com/apps → "Create New App" → "From a manifest" → the workspace.
+# Replace REQUEST_URL (3 places) with the SlackRequestUrl output of the stepchallenge-prod stack.
+# Reads messages only in channels it's invited to (#step-challenge) and DMs with it; ingress ignores the rest.
+display_information:
+  name: Step Challenge
+  description: Weekly step challenge — enter totals, read Fitbit screenshots, post the results
+  background_color: "#1b64be"
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: step-challenge
+    always_online: true
+  slash_commands:
+    - command: /steps
+      url: REQUEST_URL
+      description: Step challenge (status, missing, a past week, help)
+      usage_hint: "status | missing | week 2026-12-13 | help"
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      - groups:history         # messages in the private #step-challenge channel
+      - groups:read            # find #step-challenge / #step-ops by name
+      - channels:history       # same, if the channel is public
+      - channels:read
+      - im:history             # DMs with the bot
+      - chat:write             # replies, reminders, weekly results
+      - files:read             # Fitbit screenshots attached to messages
+      - reactions:write
+      - commands               # /steps
+settings:
+  event_subscriptions:
+    request_url: REQUEST_URL
+    bot_events:
+      - message.groups
+      - message.channels
+      - message.im
+  interactivity:
+    is_enabled: true
+    request_url: REQUEST_URL
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

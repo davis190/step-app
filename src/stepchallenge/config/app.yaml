@@ -1,0 +1,18 @@
+# App settings. Slack IDs, tokens and emails are in SSM / DynamoDB — never here.
+timezone: America/Chicago          # week boundaries, "today", reminder times (schedules are in infra/template.yaml)
+site_url: https://steps.claytondavis.dev
+
+channels:
+  challenge: step-challenge        # private channel: entries, screenshots, weekly results
+  ops: step-ops                    # alarms, budget, spend (no step data)
+
+reminders:
+  sunday: true                     # Sunday evening: "enter last week's steps" (template: SundayReminder)
+  nudge_days: [0, 1, 2]            # Mon/Tue/Wed evenings (Python weekday): nudge whoever is still missing
+
+limits:
+  max_files_per_message: 2
+  max_file_bytes: 8000000
+
+budget:
+  daily_model_usd: 1.00            # hard stop for model calls per UTC day (typed numbers never need the model)

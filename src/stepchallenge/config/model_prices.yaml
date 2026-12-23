@@ -1,0 +1,7 @@
+# USD per 1M tokens, on-demand, us-east-1, us.* rows. Copied from healthagent (AWS Price List API, 2026-12-03).
+# A model missing here is recorded as unpriced, never guessed.
+us.anthropic.claude-haiku-5-5:               { input: 0.11, output: 0.55 }
+us.anthropic.claude-sonnet-5-5:              { input: 2.20, output: 11.00 }
+us.anthropic.claude-sonnet-4-6:              { input: 3.30, output: 16.50 }
+us.anthropic.claude-haiku-4-5-20251001-v1:0: { input: 1.10, output: 5.50 }
+us.amazon.nova-2-lite-v1:0:                  { input: 0.33, output: 2.75 }

@@ -1,0 +1,31 @@
+# Typed-message cases for the parser role. today: Tue 2026-12-22 (latest finished week: Sun 12/13 – Sat 12/19).
+# Weeks are Fitbit weeks (Sunday–Saturday) and are keyed by their Saturday.
+# sender: Clayton unless given. expect: intent, and for entries a list of [person_key, steps, week_end].
+# Checks are exact: the parser reports, code sums parts and resolves weeks — so a wrong number is a fail.
+today: "2026-12-22"
+cases:
+  - { id: plain-with-words, text: "88,412 for me this week", expect: { intent: entry, entries: [[clayton, 88412, "2026-12-19"]] } }
+  - { id: k-suffix-sentence, text: "put me down for 86.2k", expect: { intent: entry, entries: [[clayton, 86200, "2026-12-19"]] } }
+  - { id: last-week, text: "last week I did 91,003", expect: { intent: entry, entries: [[clayton, 91003, "2026-12-19"]] } }
+  - { id: week-before, text: "and the week before was 78k", expect: { intent: entry, entries: [[clayton, 78000, "2026-12-12"]] } }
+  - { id: two-weeks-ago, text: "two weeks ago: 80,100", expect: { intent: entry, entries: [[clayton, 80100, "2026-12-12"]] } }
+  - { id: date-slash, text: "week ending 12/12 - 79,876", expect: { intent: entry, entries: [[clayton, 79876, "2026-12-12"]] } }
+  - { id: week-of, text: "week of 12/6: 81,002", expect: { intent: entry, entries: [[clayton, 81002, "2026-12-12"]] } }
+  - { id: date-words, text: "Nov 29 - Dec 5: 82500", expect: { intent: entry, entries: [[clayton, 82500, "2026-12-05"]] } }
+  - { id: other-person, text: "Ashley 80,123", expect: { intent: entry, entries: [[ashley, 80123, "2026-12-19"]] } }
+  - { id: other-person-lower, text: "ashley had 74k", expect: { intent: entry, entries: [[ashley, 74000, "2026-12-19"]] } }
+  - { id: both, text: "me 88k, Ashley 76,500", expect: { intent: entry, entries: [[clayton, 88000, "2026-12-19"], [ashley, 76500, "2026-12-19"]] } }
+  - { id: addition, text: "77705 + 4000 (forgot my watch Tuesday)", expect: { intent: entry, entries: [[clayton, 81705, "2026-12-19"]] } }
+  - { id: two-weeks-two-numbers, text: "week of 12/6 was 80k and week of 12/13 was 85k", expect: { intent: entry, entries: [[clayton, 80000, "2026-12-12"], [clayton, 85000, "2026-12-19"]] } }
+  - { id: correction, text: "oops, make that 88,900", expect: { intent: entry, entries: [[clayton, 88900, "2026-12-19"]] } }
+  - { id: ashley-sender, sender: Ashley, text: "73,210 for the week!", expect: { intent: entry, entries: [[ashley, 73210, "2026-12-19"]] } }
+  - { id: ashley-for-clayton, sender: Ashley, text: "Clayton told me 90,001", expect: { intent: entry, entries: [[clayton, 90001, "2026-12-19"]] } }
+  - { id: q-score, text: "what's the score?", expect: { intent: question, question: status } }
+  - { id: q-who-winning, text: "who's winning this year", expect: { intent: question, question: status } }
+  - { id: q-missing, text: "did Ashley enter yet?", expect: { intent: question, question: missing } }
+  - { id: q-help, text: "how do I use this", expect: { intent: question, question: help } }
+  - { id: q-week, text: "how did the week of 12/6 go?", expect: { intent: question, question: week } }
+  - { id: chat, text: "you're going down this week 😤", expect: { intent: other } }
+  - { id: chat-number, text: "only 3 more days of rain", expect: { intent: other } }
+  - { id: daily, text: "12k today!", expect: { intent: other } }
+  - { id: thanks, text: "thanks bot", expect: { intent: other } }

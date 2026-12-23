@@ -1,0 +1,39 @@
+version: 0.2
+
+env:
+  variables:
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    AWS_DEFAULT_REGION: us-east-1
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.13
+      nodejs: 22
+    commands:
+      - pip install --quiet -e '.[dev]'
+  pre_build:
+    commands:
+      - ruff check src tests evals scripts
+      - pytest -q
+  build:
+    commands:
+      - bash infra/build_layer.sh
+      # Web dashboard: build the SPA, upload as a zip; the stack's SiteContent custom resource publishes it.
+      - (cd web && npm ci --no-audit --no-fund && npm run build)
+      - mkdir -p .build && (cd web/dist && zip -qr ../../.build/site.zip .)
+      - export SITE_KEY="site/${CODEBUILD_RESOLVED_SOURCE_VERSION}.zip"
+      - aws s3 cp .build/site.zip "s3://${ARTIFACT_BUCKET}/${SITE_KEY}" --only-show-errors
+      - >
+        printf '{"Parameters":{"ArtifactBucket":"%s","SiteCodeKey":"%s"}}'
+        "$ARTIFACT_BUCKET" "$SITE_KEY" > params.json
+      - sam build --template-file infra/template.yaml --build-dir .aws-sam/build
+      - >
+        sam package --template-file .aws-sam/build/template.yaml
+        --s3-bucket "$ARTIFACT_BUCKET" --s3-prefix sam
+        --output-template-file packaged.yaml
+
+artifacts:
+  files:
+    - packaged.yaml
+    - params.json

@@ -1,0 +1,4 @@
+# Lambda deps layer (arm64, Python 3.13). Pinned; bump deliberately. boto3 comes from the Lambda runtime.
+httpx==0.29.0
+PyYAML==6.0.4
+tzdata==2025.2

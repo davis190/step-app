@@ -1,0 +1,19 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.aws-sam/
+samconfig.local.toml
+.claude/settings.local.json
+.DS_Store
+.build/
+*.egg-info/
+evals/results/
+# real screenshots stay out of git — private eval fixtures live in S3 (evals/private/)
+evals/private/
+# the source spreadsheet (imported once by scripts/import_sheet.py)
+*.xlsx
+web/node_modules/
+web/dist/

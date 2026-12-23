@@ -1,0 +1,563 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: stepchallenge — weekly step challenge (Slack bot + web dashboard; Lambda, DynamoDB, Bedrock)
+
+Parameters:
+  Stage:
+    Type: String
+    Default: prod
+  SsmPrefix:
+    Type: String
+    Default: /stepchallenge
+    Description: SSM path holding slack/* (SecureString) and web/* Google OAuth values
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 10
+  ReminderTimezone:
+    Type: String
+    Default: America/Chicago        # keep in step with config/app.yaml timezone
+  ArtifactBucket:
+    Type: String
+    Description: The pipeline's artifact bucket (holds the built web app zip; set by the pipeline)
+  SiteCodeKey:
+    Type: String
+    Default: ""
+    Description: S3 key of the built web app zip (set by the pipeline; empty → no publish)
+  SiteDomain:
+    Type: String
+    Default: steps.claytondavis.dev
+  SiteCertificateArn:
+    Type: String
+    Default: arn:aws:acm:us-east-1:444138913354:certificate/b07e5cd5-93c9-44c9-8c2e-61223daf01de
+    Description: ACM cert (us-east-1) for SiteDomain and *.SiteDomain
+  AuthDomainPrefix:
+    Type: String
+    Default: steps-claytondavis
+    Description: Cognito hosted-login prefix → <prefix>.auth.us-east-1.amazoncognito.com
+  GoogleSignIn:
+    Type: String
+    Default: "no"
+    AllowedValues: ["yes", "no"]
+    Description: >-
+      "yes" once SSM /stepchallenge/web/google_client_id and /stepchallenge/google-oauth exist (README step 2).
+      "no" deploys everything else; the dashboard says sign-in isn't set up.
+  AppHubUsageBus:
+    Type: String
+    Default: arn:aws:events:us-east-1:861976598663:event-bus/apphub-usage
+    Description: App Hub's usage event bus (token counts per call, no content); events:PutEvents only
+
+Conditions:
+  HasSite: !Not [!Equals [!Ref SiteCodeKey, ""]]
+  HasGoogle: !Equals [!Ref GoogleSignIn, "yes"]
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    CodeUri: ../src
+    MemorySize: 512
+    Timeout: 30
+    Layers: [!Ref DepsLayer]
+    Environment:
+      Variables:
+        STAGE: !Ref Stage
+        SSM_PREFIX: !Ref SsmPrefix
+        DATA_TABLE: !Ref DataTable
+        EVENTS_TABLE: !Ref EventsTable
+        WORK_QUEUE_URL: !Ref WorkQueue
+        APPHUB_USAGE_BUS: !Ref AppHubUsageBus
+
+Resources:
+  # ── storage (AWS-owned encryption at rest; no KMS key — step counts, not health records) ──
+  # Weekly totals, seasons, people, change history. No TTL.
+  DataTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      SSESpecification: { SSEEnabled: true }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+
+  # Operational: event claims, proposals, one-shot markers, model usage. TTL.
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  # ── queue: FIFO, a single message group (everything in order) ─────────────
+  WorkDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  WorkQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      VisibilityTimeout: 360          # 6 × worker timeout
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt WorkDLQ.Arn
+        maxReceiveCount: 3
+
+  # ── shared deps layer — built by infra/build_layer.sh ─────────────────────
+  DepsLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub stepchallenge-${Stage}-deps
+      ContentUri: ../.build/layer
+      CompatibleRuntimes: [python3.13]
+      CompatibleArchitectures: [arm64]
+      RetentionPolicy: Delete
+
+  # ── Slack ──────────────────────────────────────────────────────────────────
+  SlackIngressFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub stepchallenge-${Stage}-slack-ingress
+      Handler: stepchallenge.handlers.slack_ingress.handler
+      Timeout: 10
+      LoggingConfig: { LogGroup: !Ref SlackIngressLogs }
+      Policies:
+        - SQSSendMessagePolicy: { QueueName: !GetAtt WorkQueue.QueueName }
+        - DynamoDBReadPolicy: { TableName: !Ref DataTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref EventsTable }
+        - SSMParameterWithSlashPrefixReadPolicy: { ParameterName: !Sub "${SsmPrefix}/slack/*" }
+      Events:
+        SlackEvents:
+          Type: HttpApi
+          Properties: { Path: /slack/events, Method: POST }
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub stepchallenge-${Stage}-worker
+      Handler: stepchallenge.handlers.worker.handler
+      MemorySize: 1024
+      Timeout: 60
+      LoggingConfig: { LogGroup: !Ref WorkerLogs }
+      Policies:
+        - SQSSendMessagePolicy: { QueueName: !GetAtt WorkQueue.QueueName }   # schedules enqueue reminders
+        - DynamoDBCrudPolicy: { TableName: !Ref DataTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref EventsTable }
+        - SSMParameterWithSlashPrefixReadPolicy: { ParameterName: !Sub "${SsmPrefix}/slack/*" }
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource:
+                - arn:aws:bedrock:*::foundation-model/*
+                - !Sub arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*
+            - Effect: Allow      # Anthropic models are billed through AWS Marketplace
+              Action: aws-marketplace:ViewSubscriptions
+              Resource: "*"
+            - Effect: Allow      # App Hub usage events (usage.record)
+              Action: events:PutEvents
+              Resource: !Ref AppHubUsageBus
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt WorkQueue.Arn
+            BatchSize: 1
+        SundayReminder:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(0 19 ? * SUN *)
+            ScheduleExpressionTimezone: !Ref ReminderTimezone
+            Input: '{"kind": "reminder"}'
+            RetryPolicy: { MaximumRetryAttempts: 2 }
+        Nudge:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(0 19 ? * MON-WED *)
+            ScheduleExpressionTimezone: !Ref ReminderTimezone
+            Input: '{"kind": "reminder"}'
+            RetryPolicy: { MaximumRetryAttempts: 2 }
+
+  SlackIngressLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/stepchallenge/${Stage}/slack-ingress", RetentionInDays: 30 }
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/stepchallenge/${Stage}/worker", RetentionInDays: 30 }
+  OpsNotifierLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/stepchallenge/${Stage}/ops-notifier", RetentionInDays: 30 }
+
+  # ── alarms / budget → SNS → ops notifier → Slack #step-ops ────────────────
+  OpsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub stepchallenge-${Stage}-ops
+
+  OpsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref OpsTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: [budgets.amazonaws.com, cloudwatch.amazonaws.com] }
+            Action: sns:Publish
+            Resource: !Ref OpsTopic
+            Condition: { StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId } }
+
+  OpsNotifierFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub stepchallenge-${Stage}-ops-notifier
+      Handler: stepchallenge.handlers.ops_notifier.handler
+      MemorySize: 256
+      LoggingConfig: { LogGroup: !Ref OpsNotifierLogs }
+      Policies:
+        - SSMParameterWithSlashPrefixReadPolicy: { ParameterName: !Sub "${SsmPrefix}/slack/*" }
+      Events:
+        Ops:
+          Type: SNS
+          Properties: { Topic: !Ref OpsTopic }
+
+  DLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub stepchallenge-${Stage}-dlq
+      AlarmDescription: Slack messages or reminders are failing into the dead-letter queue
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt WorkDLQ.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+
+  IngressErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub stepchallenge-${Stage}-ingress-errors
+      AlarmDescription: Slack ingress is erroring (Slack will retry, then disable the subscription)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref SlackIngressFunction }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 2
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    DependsOn: OpsTopicPolicy
+    Properties:
+      Budget:
+        BudgetName: !Sub stepchallenge-${Stage}-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref MonthlyBudgetUsd, Unit: USD }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50 }
+          Subscribers: [{ SubscriptionType: SNS, Address: !Ref OpsTopic }]
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100 }
+          Subscribers: [{ SubscriptionType: SNS, Address: !Ref OpsTopic }]
+        - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100 }
+          Subscribers: [{ SubscriptionType: SNS, Address: !Ref OpsTopic }]
+
+  # ── web dashboard: Cognito (Google), HTTP API (JWT), S3 + CloudFront ────────
+  # Same shape as healthagent. Logins are limited to participants' emails (pre-sign-up → people.by_email).
+  WebUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub stepchallenge-${Stage}-web
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      LambdaConfig: { PreSignUp: !GetAtt WebPreSignUpFunction.Arn }
+      Schema:
+        - { Name: email, AttributeDataType: String, Mutable: true, Required: true }
+
+  # Google sign-in: client id + secret are SSM SecureStrings (/stepchallenge/web/google_client_id,
+  # /stepchallenge/google-oauth), which CloudFormation can't pass to a Cognito IdP — a custom resource sets it up.
+  WebGoogleIdpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub stepchallenge-${Stage}-web-google-idp
+      Handler: stepchallenge.handlers.cognito_google.handler
+      MemorySize: 256
+      LoggingConfig: { LogGroup: !Ref WebAuthLogs }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}/web/google_client_id
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}/google-oauth
+            - Effect: Allow
+              Action: [cognito-idp:CreateIdentityProvider, cognito-idp:UpdateIdentityProvider,
+                       cognito-idp:DescribeIdentityProvider, cognito-idp:DeleteIdentityProvider]
+              Resource: !GetAtt WebUserPool.Arn
+
+  WebGoogleIdp:
+    Type: AWS::CloudFormation::CustomResource
+    Properties:
+      ServiceToken: !GetAtt WebGoogleIdpFunction.Arn
+      UserPoolId: !Ref WebUserPool
+      ClientIdParam: !Sub ${SsmPrefix}/web/google_client_id
+      SecretParam: !Sub ${SsmPrefix}/google-oauth
+      Enabled: !Ref GoogleSignIn       # "no" → the custom resource does nothing
+      Version: "1"           # bump to re-read the SSM values after rotating the Google secret
+
+  WebUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn: WebGoogleIdp
+    Properties:
+      UserPoolId: !Ref WebUserPool
+      ClientName: !Sub stepchallenge-${Stage}-web
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      CallbackURLs:
+        - !Sub "https://${SiteDomain}/auth/callback"
+        - http://localhost:5173/auth/callback
+      LogoutURLs:
+        - !Sub "https://${SiteDomain}/"
+        - http://localhost:5173/
+      SupportedIdentityProviders: !If [HasGoogle, [Google], [COGNITO]]   # COGNITO: no users, sign-up blocked
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 1
+      IdTokenValidity: 1
+      RefreshTokenValidity: 30
+      TokenValidityUnits: { AccessToken: hours, IdToken: hours, RefreshToken: days }
+
+  WebUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref WebUserPool
+      Domain: !Ref AuthDomainPrefix
+
+  WebPreSignUpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub stepchallenge-${Stage}-web-presignup
+      Handler: stepchallenge.handlers.web_auth.handler
+      MemorySize: 256
+      Timeout: 5
+      LoggingConfig: { LogGroup: !Ref WebAuthLogs }
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref DataTable }
+
+  WebPreSignUpPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt WebPreSignUpFunction.Arn
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt WebUserPool.Arn
+
+  WebApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 10 }
+      Auth:
+        DefaultAuthorizer: Cognito
+        Authorizers:
+          Cognito:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${WebUserPool}"
+              audience: [!Ref WebUserPoolClient]
+
+  WebApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub stepchallenge-${Stage}-web-api
+      Handler: stepchallenge.handlers.web_api.handler
+      MemorySize: 1024
+      Timeout: 29
+      LoggingConfig: { LogGroup: !Ref WebApiLogs }
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref DataTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref WebApi, Path: "/api/{proxy+}", Method: ANY }
+
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }]
+
+  SiteOac:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub stepchallenge-${Stage}-site
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub "${SiteBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}"
+
+  SiteSpaRewrite:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub stepchallenge-${Stage}-spa-rewrite
+      AutoPublish: true
+      FunctionConfig: { Comment: Serve index.html for client-side routes, Runtime: cloudfront-js-2.0 }
+      FunctionCode: |
+        function handler(event) {
+          var r = event.request;
+          if (r.uri.indexOf('.') === -1) { r.uri = '/index.html'; }
+          return r;
+        }
+
+  SiteHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub stepchallenge-${Stage}-site-headers
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: !Sub "default-src 'self'; connect-src 'self' https://${AuthDomainPrefix}.auth.${AWS::Region}.amazoncognito.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://${AuthDomainPrefix}.auth.${AWS::Region}.amazoncognito.com"
+          ContentTypeOptions: { Override: true }
+          FrameOptions: { FrameOption: DENY, Override: true }
+          ReferrerPolicy: { ReferrerPolicy: strict-origin-when-cross-origin, Override: true }
+          StrictTransportSecurity: { AccessControlMaxAgeSec: 63072000, IncludeSubdomains: true, Override: true }
+
+  SiteDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub stepchallenge-${Stage} web dashboard
+        Aliases: [!Ref SiteDomain]
+        ViewerCertificate:
+          AcmCertificateArn: !Ref SiteCertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        DefaultRootObject: index.html
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !Ref SiteOac
+            S3OriginConfig: { OriginAccessIdentity: "" }
+          - Id: api
+            DomainName: !Sub "${WebApi}.execute-api.${AWS::Region}.amazonaws.com"
+            CustomOriginConfig: { OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2] }
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6          # CachingOptimized
+          ResponseHeadersPolicyId: !Ref SiteHeaders
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt SiteSpaRewrite.FunctionMetadata.FunctionARN
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad     # CachingDisabled
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac  # AllViewerExceptHostHeader
+            ResponseHeadersPolicyId: !Ref SiteHeaders
+
+  SiteDeployerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub stepchallenge-${Stage}-site-deployer
+      Handler: stepchallenge.handlers.site_deployer.handler
+      Timeout: 300
+      LoggingConfig: { LogGroup: !Ref SiteDeployerLogs }
+      Policies:
+        - S3ReadPolicy: { BucketName: !Ref ArtifactBucket }
+        - S3CrudPolicy: { BucketName: !Ref SiteBucket }
+        - Statement:
+            - Effect: Allow
+              Action: cloudfront:CreateInvalidation
+              Resource: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}"
+
+  SiteContent:
+    Type: AWS::CloudFormation::CustomResource
+    Condition: HasSite
+    Properties:
+      ServiceToken: !GetAtt SiteDeployerFunction.Arn
+      SourceBucket: !Ref ArtifactBucket
+      SourceKey: !Ref SiteCodeKey
+      SiteBucket: !Ref SiteBucket
+      DistributionId: !Ref SiteDistribution
+      Config:
+        region: !Ref AWS::Region
+        clientId: !Ref WebUserPoolClient
+        authDomain: !Sub "${AuthDomainPrefix}.auth.${AWS::Region}.amazoncognito.com"
+        google: !Ref GoogleSignIn
+
+  WebAuthLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/stepchallenge/${Stage}/web-auth", RetentionInDays: 30 }
+  WebApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/stepchallenge/${Stage}/web-api", RetentionInDays: 30 }
+  SiteDeployerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/stepchallenge/${Stage}/site-deployer", RetentionInDays: 14 }
+
+Outputs:
+  SlackRequestUrl:
+    Description: Paste into the Slack app (Event Subscriptions, Slash Commands, Interactivity)
+    Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/slack/events
+  DataTableName:
+    Value: !Ref DataTable
+  EventsTableName:
+    Value: !Ref EventsTable
+  OpsTopicArn:
+    Value: !Ref OpsTopic
+  SiteDistributionDomain:
+    Description: Point a CNAME for SiteDomain at this (DNS is managed outside AWS)
+    Value: !GetAtt SiteDistribution.DomainName
+  WebAuthDomain:
+    Description: Google OAuth client → authorized JS origin https://<this>, redirect https://<this>/oauth2/idpresponse
+    Value: !Sub "${AuthDomainPrefix}.auth.${AWS::Region}.amazoncognito.com"
