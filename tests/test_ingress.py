@@ -60,3 +60,12 @@ def test_dm_and_file_share(queued):
 def test_url_verification(queued):
     r = ing.handler(_signed(json.dumps({"type": "url_verification", "challenge": "abc"})), None)
     assert json.loads(r["body"]) == {"challenge": "abc"}
+
+
+def test_not_configured_is_401_not_500(monkeypatch, fake_slack):
+    from stepchallenge import secrets
+
+    monkeypatch.delenv("STEPCHALLENGE_SLACK_SIGNING_SECRET", raising=False)
+    secrets.get_secret.cache_clear()
+    monkeypatch.setattr(secrets, "_ssm", lambda: (_ for _ in ()).throw(RuntimeError("no ssm")))
+    assert ing.handler(_signed(_event()), None)["statusCode"] == 401

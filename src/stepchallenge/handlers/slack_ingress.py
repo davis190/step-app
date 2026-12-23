@@ -19,7 +19,7 @@ import urllib.parse
 import boto3
 
 from stepchallenge import people, state
-from stepchallenge.secrets import get_secret
+from stepchallenge.secrets import get_optional
 from stepchallenge.settings import get_settings
 from stepchallenge.slack import api as slack
 from stepchallenge.slack.verify import verify_signature
@@ -135,8 +135,11 @@ def handler(event, _context):
     body = event.get("body") or ""
     if event.get("isBase64Encoded"):
         body = base64.b64decode(body).decode()
-    if not verify_signature(get_secret("slack/signing_secret"), headers.get("x-slack-request-timestamp"),
-                            body, headers.get("x-slack-signature")):
+    secret = get_optional("slack/signing_secret")
+    if not secret:                      # not set up yet (README step 5) — refuse without raising (no alarm)
+        log.warning("slack signing secret not configured")
+        return _resp(401, "not configured")
+    if not verify_signature(secret, headers.get("x-slack-request-timestamp"), body, headers.get("x-slack-signature")):
         log.warning("bad slack signature")
         return _resp(401, "invalid signature")
     if headers.get("content-type", "").startswith("application/json"):
