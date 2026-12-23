@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import date
 
 from stepchallenge.domain import scoring, weeks
@@ -14,7 +15,10 @@ def n(x: int | None) -> str:
 
 
 def sc(x: float | None) -> str:
-    return "—" if x is None else f"{x:.2f}"
+    """Scores are cut, not rounded, to 2 places: 6.998 shows 6.99, so "7.00" always means the goal was met."""
+    if x is None:
+        return "—"
+    return f"{math.floor(round(x * 100, 6)) / 100:.2f}"
 
 
 def mention(p) -> str:

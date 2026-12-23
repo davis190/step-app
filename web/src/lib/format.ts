@@ -1,7 +1,9 @@
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export const n = (x: number | null | undefined) => (x == null ? "—" : Math.round(x).toLocaleString("en-US"));
-export const sc = (x: number | null | undefined) => (x == null ? "—" : x.toFixed(2));
+/** Scores are cut, not rounded, to 2 places: 6.998 shows 6.99, so "7.00" always means the goal was met. */
+export const sc = (x: number | null | undefined) =>
+  x == null ? "—" : (Math.floor(Math.round(x * 1e6) / 1e4) / 100).toFixed(2);
 export const pct = (x: number | null | undefined) => (x == null ? "—" : `${Math.round(x * 100)}%`);
 
 export function compact(x: number): string {

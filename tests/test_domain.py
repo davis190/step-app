@@ -149,3 +149,10 @@ def test_all_time():
     assert t["head_to_head"] == {"clayton": 2, "ashley": 1, "ties": 0}
     assert t["yoy"][0]["by_year"]["2025"]["steps"]["clayton"] == 90000
     assert [x["year"] for x in t["seasons"]] == [2025, 2026]
+
+
+def test_scores_display_cut_not_rounded():
+    from stepchallenge.messages import sc
+
+    assert sc(83977 / 12000) == "6.99"          # 6.998 — not a goal week, never shows 7.00
+    assert sc(7.0) == "7.00" and sc(84000 / 12000) == "7.00" and sc(9.675) == "9.67" and sc(None) == "—"
