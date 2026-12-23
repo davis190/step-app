@@ -187,3 +187,79 @@ def test_proposal_expired(fake_slack, today, no_model):
     state.take_proposal(pid, "cancelled")
     press(fake_slack, prop, "confirm")
     assert not ledger.get_week(SAT)
+
+
+# ── week threads ─────────────────────────────────────────────────────────────
+
+def _thread(fake_slack, w):
+    th = ledger.week_thread(w)
+    return th, next(p for p in fake_slack.posts if p["ts"] == th["ts"])
+
+
+def test_reply_in_old_week_thread_counts_for_that_week(fake_slack, today, no_model):
+    old = date(2026, 12, 5)                                            # Nov 29–Dec 5, entered weeks later
+    worker.process({"kind": "open_threads", "key": "o1", "weeks": ["2026-12-01", "2026-12-13"]})
+    th, root = _thread(fake_slack, old)
+    assert "Nov 29–Dec 5, 2026" in root["text"] and root["thread_ts"] is None and "<@UCLAY>" in root["text"]
+    assert ledger.week_thread(SAT)                                     # second week has its own thread
+    turn("91,000", thread_ts=th["ts"])
+    assert ledger.get_week(old)["entries"]["clayton"]["steps"] == 91000
+    assert not (ledger.get_week(SAT) or {}).get("entries")
+    assert fake_slack.posts[-1]["thread_ts"] == th["ts"]               # confirmation stays in the thread
+    assert not any("also missing" in p["text"] for p in fake_slack.posts)
+    assert ":white_check_mark: Clayton 91,000" in fake_slack.updates[-1]["text"]   # root kept current
+    turn("80,000", user="UASH", thread_ts=th["ts"])
+    result = next(p for p in fake_slack.posts if "wins the week of Nov 29–Dec 5" in p["text"])
+    assert result["thread_ts"] == th["ts"] and result["broadcast"]
+    assert ledger.get_week(old)["result_post"]["thread_ts"] == th["ts"]
+    assert "won the week" in fake_slack.updates[-1]["text"]
+    n = len(fake_slack.posts)
+    worker.process({"kind": "open_threads", "key": "o2", "weeks": ["2026-12-05"]})   # idempotent
+    assert len(fake_slack.posts) == n
+
+
+def test_thread_reply_with_explicit_week_and_correction(fake_slack, today, monkeypatch):
+    worker.process({"kind": "open_threads", "key": "o1", "weeks": ["2026-12-05"]})
+    th, _ = _thread(fake_slack, date(2026, 12, 5))
+    model_says(monkeypatch, {"intent": "entry", "entries": [
+        {"person": "me", "steps_parts": [70000], "week": {"kind": "date", "date": "2026-12-08"}}]})
+    turn("70k for the week of 12/6", thread_ts=th["ts"])               # an explicit week still wins
+    assert ledger.get_week(date(2026, 12, 12))["entries"]["clayton"]["steps"] == 70000
+    model_says(monkeypatch, {"intent": "entry", "entries": [{"person": "me", "steps_parts": [88000],
+                                                             "week": {"kind": "latest"}}]})
+    turn("mine was 88k", thread_ts=th["ts"])
+    assert ledger.get_week(date(2026, 12, 5))["entries"]["clayton"]["steps"] == 88000
+
+
+def test_screenshot_without_dates_in_thread_uses_thread_week(fake_slack, today, monkeypatch):
+    worker.process({"kind": "open_threads", "key": "o1", "weeks": ["2026-12-05"]})
+    th, _ = _thread(fake_slack, date(2026, 12, 5))
+    monkeypatch.setattr(worker.slack, "download", lambda f, m: b"img")
+    monkeypatch.setattr(parse, "read_screenshot", lambda *a, **k: parse.Reading(
+        ok=True, steps=90000, week=None, how="weekly total", problem=None, model=None))
+    turn("", files=[{"id": "F1", "name": "a.png", "mimetype": "image/png"}], thread_ts=th["ts"])
+    p = fake_slack.posts[-1]
+    assert "Nov 29–Dec 5" in p["text"] and "this thread's week" in p["text"]
+
+
+def test_sunday_reminder_opens_thread_and_nudges_reply_in_it(fake_slack, today, no_model):
+    today(date(2026, 12, 27))
+    worker.process({"kind": "reminder", "key": "r1"})
+    th, root = _thread(fake_slack, date(2026, 12, 26))
+    assert "Sunday step check" in root["text"] and "Reply in this thread" in root["text"]
+    today(date(2026, 12, 28))
+    worker.process({"kind": "reminder", "key": "r2"})
+    assert fake_slack.posts[-1]["thread_ts"] == th["ts"] and "Still waiting" in fake_slack.posts[-1]["text"]
+    turn("85,000", thread_ts=th["ts"])                                 # Monday reply → Dec 20–26
+    assert ledger.get_week(date(2026, 12, 26))["entries"]["clayton"]["steps"] == 85000
+    assert "Sunday step check" in fake_slack.updates[-1]["text"]       # intro kept on refresh
+
+
+def test_slash_thread(fake_slack, today):
+    worker.process({"kind": "slash", "key": "s1", "text": "thread 2026-12-09", "response_url": "x", "user": "UCLAY"})
+    assert "Opened a thread for the week of Dec 6–12, 2026" in fake_slack.responses[-1]
+    assert ledger.week_thread(date(2026, 12, 12))
+    worker.process({"kind": "slash", "key": "s2", "text": "thread 2026-12-10", "response_url": "x", "user": "UCLAY"})
+    assert "already" in fake_slack.responses[-1] and len(fake_slack.posts) == 1
+    worker.process({"kind": "slash", "key": "s3", "text": "thread 2027-03-01", "response_url": "x", "user": "UCLAY"})
+    assert "isn't over yet" in fake_slack.responses[-1]

@@ -6,6 +6,8 @@ data table, partition CHALLENGE#main:
   WEEK#<YYYY-MM-DD>             (the week's Saturday) {week_end, season, entries{person: {steps, source, by, at, op}}, revision,
                                 result_post{channel, ts} once the result was posted}
   HIST#<week>#<person>#<op>     {before, after, by, at} — one row per change; undo restores `before`
+  WEEKTHREAD#<week>             {channel, ts} — the week's Slack thread (replies there count for that week)
+  THREAD#<channel>#<ts>         {week_end} — reverse lookup for an incoming thread reply
 
 Every write carries an op id (the Slack event/button key): a redelivery with the same op is a no-op. Writes
 are conditional on the week's revision, so two people entering at once can't lose an update.
@@ -152,9 +154,28 @@ def undo(person: str, w: date, op: str, *, by: str, undo_op: str) -> Receipt:
     return r
 
 
-def set_result_post(w: date, channel: str, ts: str) -> None:
-    db.data().update_if(PK, f"WEEK#{w.isoformat()}", {"result_post": {"channel": channel, "ts": ts}},
-                        {"_exists": True})
+def set_result_post(w: date, channel: str, ts: str, thread_ts: str | None = None) -> None:
+    db.data().update_if(PK, f"WEEK#{w.isoformat()}",
+                        {"result_post": {"channel": channel, "ts": ts, "thread_ts": thread_ts}}, {"_exists": True})
+
+
+# ── week threads ─────────────────────────────────────────────────────────────
+
+def week_thread(w: date) -> dict | None:
+    return db.data().get(PK, f"WEEKTHREAD#{w.isoformat()}")
+
+
+def thread_week(channel: str | None, ts: str | None) -> date | None:
+    if not channel or not ts:
+        return None
+    row = db.data().get(PK, f"THREAD#{channel}#{ts}")
+    return date.fromisoformat(row["week_end"]) if row else None
+
+
+def set_week_thread(w: date, channel: str, ts: str, *, intro: str | None = None) -> None:
+    db.data().put({"pk": PK, "sk": f"WEEKTHREAD#{w.isoformat()}", "week_end": w.isoformat(), "channel": channel,
+                   "ts": ts, "intro": intro, "created_at": _now()})
+    db.data().put({"pk": PK, "sk": f"THREAD#{channel}#{ts}", "week_end": w.isoformat()})
 
 
 def missing(w: date) -> list[people.Person]:

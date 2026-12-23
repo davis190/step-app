@@ -27,10 +27,11 @@ class FakeSlack:
         self.files: dict[str, bytes] = {}
         self._ts = 1000
 
-    def post(self, channel, text, *, thread_ts=None, blocks=None):
+    def post(self, channel, text, *, thread_ts=None, blocks=None, broadcast=False):
         self._ts += 1
         ts = f"{self._ts}.0001"
-        self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts, "blocks": blocks, "ts": ts})
+        self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts, "blocks": blocks, "ts": ts,
+                           "broadcast": broadcast})
         return {"ts": ts}
 
     def update(self, channel, ts, text, *, blocks=None):

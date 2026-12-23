@@ -40,14 +40,17 @@ def local_today(tz: str, now: datetime | None = None) -> date:
     return (now or datetime.now(ZoneInfo(tz))).astimezone(ZoneInfo(tz)).date()
 
 
-def resolve(hint: dict | None, today: date) -> date:
+def resolve(hint: dict | None, today: date, *, base: date | None = None) -> date:
     """A week hint from the parser → the week's Saturday. Code decides; the model only reports what was said.
 
     hint: {"kind": "latest"} | {"kind": "weeks_ago", "weeks_ago": n} | {"kind": "date", "date": "YYYY-MM-DD"}
     A date is any day in the week (its Sunday start, its Saturday end, or anything between).
+    base: in a week's thread, "latest" means that week and "N weeks ago" counts back from it.
     """
     hint = hint or {"kind": "latest"}
     last = latest_closed(today)
+    if base is not None and hint.get("kind") in ("latest", "weeks_ago", None):
+        last = min(base, last)
     kind = hint.get("kind") or "latest"
     if kind == "latest":
         return last

@@ -13,6 +13,9 @@ Decisions: `docs/DECISIONS.md`. Sister projects (keep patterns aligned): `/Users
 - Score = weekly steps ÷ daily goal ("divisor": Clayton 12,000, Ashley 10,500; frozen per season in SEASON#<year>).
 - Higher score wins; equal scores = tie (no winner). Exact arithmetic (Fraction).
 - Margin = (own score − other's) × own divisor. (The sheet's Clayton column used 12,500 — a bug, not copied.)
+- Week threads: each week can have one thread in the challenge channel (the Sunday reminder opens it,
+  `/steps thread <date>` opens one for any past week). A reply there counts for that week, however late; its top
+  message shows who's in, and the result is posted in it (also sent to the channel). WEEKTHREAD#/THREAD# rows.
 - Only weekly totals are entered. Late entries are normal: no week given → the latest week that has ended
   (on Sunday — reminder day — that's yesterday's; a Saturday-night entry counts for that day's week). A date in a
   message can be any day of the week ("week of 12/13", "week ending 12/19").

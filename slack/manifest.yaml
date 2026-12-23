@@ -17,7 +17,7 @@ features:
     - command: /steps
       url: REQUEST_URL
       description: Step challenge (status, missing, a past week, help)
-      usage_hint: "status | missing | week 2026-12-13 | help"
+      usage_hint: "status | missing | week 2026-12-13 | thread 2026-12-13 | help"
       should_escape: false
 oauth_config:
   scopes:

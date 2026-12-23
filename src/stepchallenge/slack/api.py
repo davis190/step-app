@@ -81,10 +81,13 @@ def channel(role: str) -> str:
     return cid
 
 
-def post(channel_id: str, text: str, *, thread_ts: str | None = None, blocks: list | None = None) -> dict:
+def post(channel_id: str, text: str, *, thread_ts: str | None = None, blocks: list | None = None,
+         broadcast: bool = False) -> dict:
     payload = {"channel": channel_id, "text": text, "unfurl_links": False, "unfurl_media": False}
     if thread_ts:
         payload["thread_ts"] = thread_ts
+        if broadcast:
+            payload["reply_broadcast"] = True       # thread reply that also shows in the channel
     if blocks:
         payload["blocks"] = blocks
     return call("chat.postMessage", **payload)

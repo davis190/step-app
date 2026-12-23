@@ -98,6 +98,23 @@ def result_post(season: dict, week_end: str, ppl: list, highlights: list[str]) -
     return text, blocks
 
 
+def week_thread_root(w: date, ppl: list, entries: dict, result: dict | None, *, intro: str | None = None
+                     ) -> tuple[str, list[dict]]:
+    """The top message of a week's thread. Kept current: who's in, who's missing, the winner."""
+    head = intro or f":athletic_shoe: *Steps for the week of {weeks.label(w, year=True)}*"
+    how = ("Reply in this thread with your total (e.g. `82,431`) or a Fitbit Week screenshot — "
+           "any time, even weeks later.")
+    marks = []
+    for p in ppl:
+        e = entries.get(p.key)
+        marks.append(f":white_check_mark: {p.name} {n(e['steps'])}" if e else f":hourglass_flowing_sand: {mention(p)}")
+    status = "   ".join(marks)
+    if result:
+        status += f"\n{result['line']}"
+    text = f"{head}\n{how}\n{status}"
+    return text, [section(head), context(how), section(status)]
+
+
 def withdrawn_post(week_end: str, waiting: list) -> tuple[str, list[dict]]:
     t = (f":hourglass: Week of {weeks.label(date.fromisoformat(week_end))}: a total was removed — waiting on "
          f"{', '.join(p.name for p in waiting)}.")
@@ -155,11 +172,12 @@ def week_detail(season: dict, week_end: str, ppl: list) -> str:
 
 
 HELP = """*How to enter steps*
-• Type your weekly total here: `82,431` or `86.2k` — it goes to the week that just ended (weeks are Sunday–Saturday, like Fitbit).
+• Reply in a week's thread with your total (`82,431`, `86.2k`) — it counts for that week, even weeks later.
+• Or type it in the channel — it goes to the week that just ended (weeks are Sunday–Saturday, like Fitbit).
 • A different week: `80k for the week of 12/13`, `75,000 for two weeks ago`.
 • For the other person: `Ashley 80,123`.
 • Or post a screenshot of the Fitbit *Week* view — I'll read it and ask you to confirm.
 • Fix a total by entering it again (I'll ask before replacing), or press *Undo*.
 *Ask me* "what's the score?", "who's missing?", "how did week 12/14 go?"
-*Slash command* `/steps status` · `/steps missing` · `/steps week 2026-12-13` · `/steps help`
+*Slash command* `/steps status` · `/steps missing` · `/steps week 2026-12-13` · `/steps thread 2026-12-13` (open a week's thread) · `/steps help`
 Scores: weekly steps ÷ your daily goal (7.00 = hit it every day on average). Higher score wins."""

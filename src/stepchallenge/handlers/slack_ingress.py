@@ -27,7 +27,7 @@ from stepchallenge.slack.verify import verify_signature
 log = logging.getLogger()
 log.setLevel(logging.INFO)
 GROUP = "challenge"
-ACCEPTED_SUBTYPES = {None, "file_share"}
+ACCEPTED_SUBTYPES = {None, "file_share", "thread_broadcast"}
 ACTIONS = {"confirm", "cancel", "undo"}
 
 

@@ -112,12 +112,18 @@ def _week(h) -> dict:
 
 
 def parse_text(text: str, *, today: date, sender: str, names: list[str], person_key: str | None = None,
-               slack_user: str | None = None, overrides: dict | None = None, client=None) -> Parsed:
+               slack_user: str | None = None, thread_week: date | None = None, overrides: dict | None = None,
+               client=None) -> Parsed:
     n = number(text)
     if n is not None:
         return Parsed("entry", [Entry("me", n, {"kind": "latest"}, [n])])
+    ctx = _context(today, sender, names)
+    if thread_week:
+        ctx += (f" This message is a reply in the thread for the week of Sunday "
+                f"{weeks.week_start(thread_week).isoformat()} – Saturday {thread_week.isoformat()}; a total with "
+                f"no week mentioned is for that week (kind \"latest\").")
     out, meta = llm.call_tool("parser", load_prompt("parser"),
-                              [{"text": _context(today, sender, names)}, {"text": f"Message:\n{text[:2000]}"}],
+                              [{"text": ctx}, {"text": f"Message:\n{text[:2000]}"}],
                               PARSER_TOOL, person=person_key, slack_user=slack_user, feature="text",
                               overrides=overrides, client=client)
     return from_model(out, meta)

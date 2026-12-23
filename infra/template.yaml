@@ -36,7 +36,7 @@ Parameters:
     Description: Cognito hosted-login prefix → <prefix>.auth.us-east-1.amazoncognito.com
   GoogleSignIn:
     Type: String
-    Default: "no"
+    Default: "yes"
     AllowedValues: ["yes", "no"]
     Description: >-
       "yes" once SSM /stepchallenge/web/google_client_id and /stepchallenge/google-oauth exist (README step 2).

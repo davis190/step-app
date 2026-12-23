@@ -6,6 +6,10 @@ number is parsed by code; anything else by the parser model → entries / questi
 week gains its last total (or a total changes after the result was posted), the result post is created or
 edited in the challenge channel.
 
+Week threads: each week can have one thread in the challenge channel (the Sunday reminder opens it; `/steps
+thread <date>` opens one for any past week). A reply in it counts for that week whenever it's sent; its top
+message keeps a live status, and the result is posted in it (also sent to the channel).
+
 The EventBridge schedules invoke this function directly with {"kind": "reminder"}; that path only enqueues, so
 reminders are processed in the same single message group as everything else.
 """
@@ -56,6 +60,7 @@ def handle_turn(msg: dict) -> None:
     if not sender:
         return
     t = today()
+    tw = ledger.thread_week(msg["channel"], msg.get("thread_ts"))      # a reply in a week's thread
     limits = load_config("app")["limits"]
     images = [f for f in msg.get("files") or [] if parse.image_format(f.get("name") or "", f.get("mimetype"))]
     if images:
@@ -64,7 +69,7 @@ def handle_turn(msg: dict) -> None:
                         "type your total instead (e.g. `82,431`).")
             return
         for f in images[: limits["max_files_per_message"]]:
-            _screenshot(msg, sender, f, t, limits["max_file_bytes"])
+            _screenshot(msg, sender, f, t, limits["max_file_bytes"], tw)
         return
     text = _clean(msg.get("text"))
     if not text:
@@ -75,7 +80,7 @@ def handle_turn(msg: dict) -> None:
         return
     try:
         parsed = parse.parse_text(text, today=t, sender=sender.name, names=[p.name for p in ppl],
-                                  person_key=sender.key, slack_user=sender.slack_user_id)
+                                  person_key=sender.key, slack_user=sender.slack_user_id, thread_week=tw)
     except llm.ModelError:
         log.exception("parser failed")
         _reply(msg, ":warning: I couldn't read that just now. Type just your total (e.g. `82,431`) and "
@@ -84,9 +89,9 @@ def handle_turn(msg: dict) -> None:
     log.info(json.dumps({"event": "parsed", "intent": parsed.intent, "entries": len(parsed.entries),
                          "model": (parsed.model or {}).get("model_id")}))
     if parsed.intent == "entry":
-        apply_entries(msg, sender, parsed.entries, t, source="slack")
+        apply_entries(msg, sender, parsed.entries, t, source="slack", thread_week=tw)
     elif parsed.intent == "question":
-        _reply(msg, answer(parsed.question or "status", parsed.week, t))
+        _reply(msg, answer(parsed.question or "status", parsed.week, t, base=tw))
 
 
 def _target(name: str, sender: people.Person, ppl: list[people.Person]) -> people.Person | None:
@@ -95,7 +100,8 @@ def _target(name: str, sender: people.Person, ppl: list[people.Person]) -> peopl
     return people.by_name(name, ppl)
 
 
-def apply_entries(msg: dict, sender: people.Person, entries: list[parse.Entry], t: date, *, source: str) -> None:
+def apply_entries(msg: dict, sender: people.Person, entries: list[parse.Entry], t: date, *, source: str,
+                  thread_week: date | None = None) -> None:
     ppl = people.all_people()
     changed: set[date] = set()
     latest_for_sender = False
@@ -106,12 +112,12 @@ def apply_entries(msg: dict, sender: people.Person, entries: list[parse.Entry], 
                         f"{', '.join(p.name for p in ppl)}.")
             continue
         try:
-            w = weeks.resolve(e.week, t)
+            w = weeks.resolve(e.week, t, base=thread_week)
             ledger.check_steps(e.steps)
         except (WeekError, LedgerError) as err:
             _reply(msg, f":warning: {err}")
             continue
-        latest_for_sender |= target.key == sender.key and e.week.get("kind") == "latest"
+        latest_for_sender |= target.key == sender.key and e.week.get("kind") == "latest" and not thread_week
         cur = ((ledger.get_week(w) or {}).get("entries") or {}).get(target.key)
         before = cur.get("steps") if cur else None
         op = f"{msg['key']}#{i}"
@@ -130,7 +136,7 @@ def apply_entries(msg: dict, sender: people.Person, entries: list[parse.Entry], 
     if latest_for_sender:
         _gap_hint(msg, sender, t)
     for w in sorted(changed):
-        refresh_result(w)
+        refresh_week(w)
 
 
 def _saved(msg: dict, sender: people.Person, target: people.Person, r: ledger.Receipt) -> None:
@@ -160,11 +166,13 @@ def _gap_hint(msg: dict, sender: people.Person, t: date) -> None:
     gaps = ledger.gaps(sender.key, last, weeks.season_of(last))[-3:]
     if gaps:
         ex = gaps[-1]
-        _reply(msg, f"_You're also missing {', '.join(weeks.label(g) for g in gaps)} — e.g. "
+        _reply(msg, f"_You're also missing {', '.join(weeks.label(g) for g in gaps)} — reply in that week's thread "
+                    f"(`/steps thread {weeks.week_start(ex).isoformat()}` opens one) or type "
                     f"`80k for the week of {weeks.week_start(ex).month}/{weeks.week_start(ex).day}`._")
 
 
-def _screenshot(msg: dict, sender: people.Person, f: dict, t: date, max_bytes: int) -> None:
+def _screenshot(msg: dict, sender: people.Person, f: dict, t: date, max_bytes: int,
+                thread_week: date | None = None) -> None:
     name = f.get("name") or "screenshot"
     try:
         data = slack.download(f, max_bytes)
@@ -183,14 +191,17 @@ def _screenshot(msg: dict, sender: people.Person, f: dict, t: date, max_bytes: i
         extra = f" I read {messages.n(reading.steps)} ({reading.how})." if reading.steps else ""
         _reply(msg, f":frame_with_picture: {reading.problem}{extra} You can type the total instead (e.g. `82,431`).")
         return
-    w = reading.week or weeks.latest_closed(t)
+    w = reading.week or thread_week or weeks.latest_closed(t)
     if w > weeks.latest_closed(t):
         _reply(msg, f":frame_with_picture: That week ({weeks.label(w)}) isn't over yet — "
                     f"I read {messages.n(reading.steps)} so far.")
         return
     cur = ((ledger.get_week(w) or {}).get("entries") or {}).get(sender.key)
+    fallback = "this thread's week" if thread_week else "the latest week"
     reasons = [f"From your screenshot ({reading.how})" + ("" if reading.week else
-                                                          " — no dates on it, so I used the latest week") + "."]
+                                                          f" — no dates on it, so I used {fallback}") + "."]
+    if thread_week and reading.week and reading.week != thread_week:
+        reasons.append(f"_The screenshot's dates are for {weeks.label(reading.week)}, not this thread's week._")
     if cur and cur.get("steps") != reading.steps:
         reasons.append(f"You already have *{messages.n(cur['steps'])}* for that week — replace it?")
     if ledger.unusual(reading.steps):
@@ -198,7 +209,12 @@ def _screenshot(msg: dict, sender: people.Person, f: dict, t: date, max_bytes: i
     _propose(msg, sender, sender, w, reading.steps, f"{msg['key']}#img#{f.get('id')}", "screenshot", reasons)
 
 
-# ── weekly result ────────────────────────────────────────────────────────────
+# ── weekly result + week threads ─────────────────────────────────────────────
+
+def refresh_week(w: date) -> None:
+    refresh_result(w)
+    refresh_thread_root(w)
+
 
 def refresh_result(w: date) -> None:
     item = ledger.get_week(w) or {}
@@ -210,26 +226,70 @@ def refresh_result(w: date) -> None:
         text, blocks = messages.result_post(s, w.isoformat(), ppl, hl)
         if post:
             slack.update(post["channel"], post["ts"], text, blocks=blocks)
-            slack.post(post["channel"], ":pencil2: Result updated after a correction.", thread_ts=post["ts"])
+            slack.post(post["channel"], ":pencil2: Result updated after a correction.",
+                       thread_ts=post.get("thread_ts") or post["ts"])
         else:
-            ch = slack.channel("challenge")
-            r = slack.post(ch, text, blocks=blocks)
-            ledger.set_result_post(w, ch, r["ts"])
+            th = ledger.week_thread(w)
+            if th:      # in the week's thread, also shown in the channel
+                r = slack.post(th["channel"], text, blocks=blocks, thread_ts=th["ts"], broadcast=True)
+                ledger.set_result_post(w, th["channel"], r["ts"], th["ts"])
+            else:
+                ch = slack.channel("challenge")
+                r = slack.post(ch, text, blocks=blocks)
+                ledger.set_result_post(w, ch, r["ts"])
     elif post:
         text, blocks = messages.withdrawn_post(w.isoformat(), ledger.missing(w))
         slack.update(post["channel"], post["ts"], text, blocks=blocks)
 
 
+def _root(w: date, intro: str | None = None) -> tuple[str, list[dict]]:
+    item = ledger.get_week(w) or {}
+    ppl = people.all_people()
+    result = None
+    if ledger.is_complete(item, [p.key for p in ppl]):
+        s = stats_service.season(weeks.season_of(w), today())
+        wk = next(x for x in s["weeks"] if x["week_end"] == w.isoformat())
+        who = next((p.name for p in ppl if p.key == wk["winner"]), None)
+        result = {"line": f":trophy: {who} won the week — result below." if who else ":handshake: A tie — result below."}
+    return messages.week_thread_root(w, ppl, item.get("entries") or {}, result, intro=intro)
+
+
+def refresh_thread_root(w: date) -> None:
+    th = ledger.week_thread(w)
+    if th:
+        text, blocks = _root(w, th.get("intro"))
+        slack.update(th["channel"], th["ts"], text, blocks=blocks)
+
+
+def open_week_thread(w: date, intro: str | None = None) -> tuple[dict, bool]:
+    """The week's thread, posting it if it doesn't exist yet. → (thread, created)"""
+    th = ledger.week_thread(w)
+    if th:
+        return th, False
+    ch = slack.channel("challenge")
+    text, blocks = _root(w, intro)
+    r = slack.post(ch, text, blocks=blocks)
+    ledger.set_week_thread(w, ch, r["ts"], intro=intro)
+    return ledger.week_thread(w), True
+
+
+def handle_open_threads(msg: dict) -> None:
+    """{"kind": "open_threads", "weeks": ["YYYY-MM-DD", ...]} — any day in each week; oldest first."""
+    t = today()
+    for d in sorted({weeks.resolve({"kind": "date", "date": x}, t) for x in msg.get("weeks") or []}):
+        open_week_thread(d)
+
+
 # ── questions / slash ────────────────────────────────────────────────────────
 
-def answer(question: str, week_hint: dict | None, t: date) -> str:
+def answer(question: str, week_hint: dict | None, t: date, *, base: date | None = None) -> str:
     ppl = people.all_people()
     if question == "help":
         return messages.HELP
     last = weeks.latest_closed(t)
     if question == "week":
         try:
-            w = weeks.resolve(week_hint, t)
+            w = weeks.resolve(week_hint, t, base=base)
         except WeekError as e:
             return f":warning: {e}"
         return messages.week_detail(stats_service.season(weeks.season_of(w), t), w.isoformat(), ppl)
@@ -252,13 +312,24 @@ def handle_slash(msg: dict) -> None:
     cmd = (words[0].lower() if words else "status")
     t = today()
     hint = None
-    if cmd == "week":
+    if cmd in ("week", "thread"):
         arg = words[1] if len(words) > 1 else ""
         m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", arg)
         if not m:
-            slack.respond(msg["response_url"], "Usage: `/steps week 2026-12-13` (any day in the week)")
+            slack.respond(msg["response_url"], f"Usage: `/steps {cmd} 2026-12-13` (any day in the week)")
             return
         hint = {"kind": "date", "date": f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"}
+        if cmd == "thread":
+            try:
+                w = weeks.resolve(hint, t)
+            except WeekError as e:
+                slack.respond(msg["response_url"], f":warning: {e}")
+                return
+            _, created = open_week_thread(w)
+            slack.respond(msg["response_url"], f":thread: {'Opened' if created else 'There is already'} a thread for "
+                                               f"the week of {weeks.label(w, year=True)} in the challenge channel — "
+                                               "reply there with each total.")
+            return
     elif cmd not in ("status", "missing", "help"):
         cmd = "help"
     slack.respond(msg["response_url"], answer(cmd, hint, t))
@@ -301,7 +372,7 @@ def handle_action(msg: dict) -> None:
         slack.update(msg["channel"], msg["message_ts"], line,
                      blocks=[messages.section(line), messages.actions(messages.undo_button(w, p["target"], r.op))])
         if r.changed:
-            refresh_result(w)
+            refresh_week(w)
         return
     if aid == "undo":
         w = date.fromisoformat(value["w"])
@@ -315,7 +386,7 @@ def handle_action(msg: dict) -> None:
         line = f":leftwards_arrow_with_hook: Undone — {target.name}'s week of {weeks.label(w)} is {now}."
         slack.update(msg["channel"], msg["message_ts"], line, blocks=[messages.section(line)])
         if r.changed:
-            refresh_result(w)
+            refresh_week(w)
 
 
 # ── reminders ────────────────────────────────────────────────────────────────
@@ -330,18 +401,19 @@ def handle_reminder(msg: dict) -> None:
     missing = ledger.missing(last)
     if not missing or not state.claim_once(f"reminder/{t.isoformat()}"):
         return
+    if is_sunday:       # the week's thread: its top message is the reminder, and it mentions whoever is missing
+        open_week_thread(last, f":athletic_shoe: *Sunday step check — the week of {weeks.label(last, year=True)}*")
+        return
     who = " ".join(messages.mention(p) for p in missing)
-    if is_sunday:
-        text = (f":athletic_shoe: Sunday step check! Post your total for the week of {weeks.label(last)} — "
-                f"type it here (e.g. `82,431`) or drop a Fitbit Week screenshot. Waiting on {who}.")
-    else:
-        text = f":hourglass_flowing_sand: Still waiting on {who} for the week of {weeks.label(last)}."
-    slack.post(slack.channel("challenge"), text)
+    text = f":hourglass_flowing_sand: Still waiting on {who} for the week of {weeks.label(last)} — reply here."
+    th, _ = open_week_thread(last)
+    slack.post(th["channel"], text, thread_ts=th["ts"])
 
 
 # ── entry point ──────────────────────────────────────────────────────────────
 
-HANDLERS = {"turn": handle_turn, "action": handle_action, "slash": handle_slash, "reminder": handle_reminder}
+HANDLERS = {"turn": handle_turn, "action": handle_action, "slash": handle_slash, "reminder": handle_reminder,
+            "open_threads": handle_open_threads}
 
 
 def process(msg: dict) -> None:

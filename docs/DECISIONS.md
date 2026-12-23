@@ -34,3 +34,8 @@
 - **Spreadsheet import** uses the sheet's saved values (one cell was a formula `=77705+4000`) and recomputes
   everything else. Two 2026 rows (sheet dates Nov 15 and Nov 22 = weeks Nov 8–14 and Nov 15–21) have identical
   numbers for both people — imported as-is; fix with a Slack correction if it was a copy-paste slip.
+- **Week threads** (Clayton, 2026-12-22: "posts a message to enter steps and replies to that thread are logged, even
+  if they are logged weeks later"). The Sunday reminder is the thread's top message; nudges reply in it; the top
+  message is edited to show who's in; the result is a thread reply also sent to the channel. In a thread, a total
+  with no week is that week's; an explicit week in the message still wins. A dateless screenshot uses the thread's
+  week. `/steps thread <date>` opens one for an older week (used for the missing Dec 6–12 / Dec 13–19 weeks).
