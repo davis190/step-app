@@ -64,3 +64,24 @@ Decisions: `docs/DECISIONS.md`. Sister projects (keep patterns aligned): `/Users
 - Slack IDs, tokens, emails: SSM `/stepchallenge/…` and PERSON rows — never in code, config, git or logs. Logs
   carry ids, intent, model, tokens, durations — no message text, no screenshots (never stored).
 - Idle cost near zero: no always-on compute, no KMS keys, no VPC.
+
+## App Hub (https://hub.claytondavis.dev)
+Registered as `stepchallenge`. Vendored clients (copy from `davis190/app-hub` `clients/`, keep in sync):
+`apphub_usage.py` (model calls → LLM usage; `event()` → Activity: `slack_message`, `slash_command`, `steps_logged`),
+`apphub_signin.py` (Cognito pre-token-generation trigger: `login` / `session`; never blocks a sign-in),
+`apphub_feedback.py` + `feedback_log.py` (bugs & ideas), `web/src/components/FeedbackLink.tsx`. The bus ARN is read
+from SSM `/apphub/usage_bus` (App Hub's StackSet creates it) — no account ids in this repo. Names and counts only.
+
+## Bugs & ideas (App Hub feedback)
+When asked "any bugs to fix?", "what's on the list?" or similar: read this app's open items from DynamoDB
+`apphub-feedback` in this app's own AWS account (us-east-1). Items: `pk` = `stepchallenge`, `sk` = id (`FB-XXXXXX`),
+`text`, `status` (open | done | wontfix | snoozed), `source`, `context` (Slack thread messages, page), `files` (keys in
+`s3://apphub-feedback-<account>/stepchallenge/<id>/`). They come from "@step-challenge log this bug …" (or "… log a
+feature …"; in a DM no @ needed) in Slack — the whole thread when in one, else the message, with files — the web
+footer's "Report a problem or idea", and App Hub. Bugs and ideas aren't split: decide when fixing. Snoozed items
+are hidden on purpose until their `snoozed_until` date; list only `open`.
+- List open: `aws dynamodb query --table-name apphub-feedback --key-condition-expression "pk = :a" --filter-expression "#s = :o" --expression-attribute-names '{"#s":"status"}' --expression-attribute-values '{":a":{"S":"stepchallenge"},":o":{"S":"open"}}'`
+- Files: `aws s3 cp s3://apphub-feedback-<account>/stepchallenge/<id>/ . --recursive`
+- After the fix is pushed: `aws dynamodb update-item --table-name apphub-feedback --key '{"pk":{"S":"stepchallenge"},"sk":{"S":"FB-XXXXXX"}}' --update-expression "SET #s = :d, note = :n, updated_at = :t" --expression-attribute-names '{"#s":"status"}' --expression-attribute-values '{":d":{"S":"done"},":n":{"S":"<commit sha>: <what changed>"},":t":{"S":"<ISO time>"}}'`
+  (`wontfix` + a note for ones you decide against). Everyone's list, across apps: https://hub.claytondavis.dev/feedback
+  (Use the AWS profile from Workflow above.)

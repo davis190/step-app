@@ -41,10 +41,6 @@ Parameters:
     Description: >-
       "yes" once SSM /stepchallenge/web/google_client_id and /stepchallenge/google-oauth exist (README step 2).
       "no" deploys everything else; the dashboard says sign-in isn't set up.
-  AppHubUsageBus:
-    Type: String
-    Default: arn:aws:events:us-east-1:861976598663:event-bus/apphub-usage
-    Description: App Hub's usage event bus (token counts per call, no content); events:PutEvents only
 
 Conditions:
   HasSite: !Not [!Equals [!Ref SiteCodeKey, ""]]
@@ -65,7 +61,7 @@ Globals:
         DATA_TABLE: !Ref DataTable
         EVENTS_TABLE: !Ref EventsTable
         WORK_QUEUE_URL: !Ref WorkQueue
-        APPHUB_USAGE_BUS: !Ref AppHubUsageBus
+        APPHUB_FEEDBACK_BUCKET: !Sub apphub-feedback-${AWS::AccountId}   # App Hub's StackSet creates it (+ the table)
 
 Resources:
   # ── storage (AWS-owned encryption at rest; no KMS key — step counts, not health records) ──
@@ -167,9 +163,18 @@ Resources:
             - Effect: Allow      # Anthropic models are billed through AWS Marketplace
               Action: aws-marketplace:ViewSubscriptions
               Resource: "*"
-            - Effect: Allow      # App Hub usage events (usage.record)
+            - Effect: Allow      # App Hub usage + activity events; the bus ARN is in SSM /apphub/usage_bus
               Action: events:PutEvents
-              Resource: !Ref AppHubUsageBus
+              Resource: !Sub "arn:aws:events:${AWS::Region}:*:event-bus/apphub-usage"
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/apphub/usage_bus"
+            - Effect: Allow      # "@step-challenge log this bug" → App Hub bugs & ideas, in this account
+              Action: dynamodb:PutItem
+              Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/apphub-feedback"
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub "arn:aws:s3:::apphub-feedback-${AWS::AccountId}/*"
       Events:
         Queue:
           Type: SQS
@@ -292,7 +297,7 @@ Resources:
       UserPoolName: !Sub stepchallenge-${Stage}-web
       UsernameAttributes: [email]
       AutoVerifiedAttributes: [email]
-      LambdaConfig: { PreSignUp: !GetAtt WebPreSignUpFunction.Arn }
+      LambdaConfig: { PreSignUp: !GetAtt WebPreSignUpFunction.Arn, PreTokenGeneration: !GetAtt WebSignInActivityFunction.Arn }
       Schema:
         - { Name: email, AttributeDataType: String, Mutable: true, Required: true }
 
@@ -376,6 +381,33 @@ Resources:
       Principal: cognito-idp.amazonaws.com
       SourceArn: !GetAtt WebUserPool.Arn
 
+  # App Hub Activity: sign-in → "login", token refresh → "session" (email + app id only). Never blocks a sign-in.
+  WebSignInActivityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub stepchallenge-${Stage}-web-signin-activity
+      Handler: stepchallenge.apphub_signin.handler
+      MemorySize: 256
+      Timeout: 4
+      LoggingConfig: { LogGroup: !Ref WebAuthLogs }
+      Environment: { Variables: { APPHUB_APP: stepchallenge } }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub "arn:aws:events:${AWS::Region}:*:event-bus/apphub-usage"
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/apphub/usage_bus"
+
+  WebSignInActivityPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt WebSignInActivityFunction.Arn
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt WebUserPool.Arn
+
   WebApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -399,6 +431,13 @@ Resources:
       LoggingConfig: { LogGroup: !Ref WebApiLogs }
       Policies:
         - DynamoDBReadPolicy: { TableName: !Ref DataTable }
+        - Statement:
+            - Effect: Allow      # the footer's "Report a problem or idea" → App Hub bugs & ideas
+              Action: dynamodb:PutItem
+              Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/apphub-feedback"
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub "arn:aws:s3:::apphub-feedback-${AWS::AccountId}/*"
       Events:
         Api:
           Type: HttpApi

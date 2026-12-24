@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes } from "react-router-dom";
+import { FeedbackLink } from "./components/FeedbackLink";
+import { api } from "./lib/api";
 import { isLoggedIn, logout } from "./lib/auth";
 import type { AllTime as A, Me, Season as S } from "./lib/types";
 import { useApi } from "./lib/useApi";
@@ -47,6 +49,9 @@ function Dashboard({ view }: { view: "season" | "weeks" | "alltime" }) {
         {view === "alltime" && all.data && <AllTime a={all.data} />}
         {!err && !season.data && !all.data && <p className="muted">Loading…</p>}
       </main>
+      <footer className="foot">
+        <FeedbackLink className="link" send={(b) => api<{ id: string }>("/feedback", { method: "POST", body: JSON.stringify(b) })} />
+      </footer>
     </div>
   );
 }

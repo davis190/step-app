@@ -83,7 +83,7 @@ def handle_event_callback(payload: dict) -> dict:
         return _resp(200)
     msg = {"kind": "turn", "key": key, "channel": ev["channel"], "ts": ev["ts"], "thread_ts": ev.get("thread_ts"),
            "text": ev.get("text") or "", "files": _files(ev), "user": ev["user"],
-           "im": ev.get("channel_type") == "im"}
+           "im": ev.get("channel_type") == "im", "team": payload.get("team_id")}
     try:
         enqueue(msg, key)
     except Exception:
@@ -126,7 +126,7 @@ def handle_slash(form: dict) -> dict:
         return _resp(200, {"response_type": "ephemeral", "text": "This step challenge is private."})
     key = f"slash/{form.get('trigger_id') or form.get('response_url')}"
     enqueue({"kind": "slash", "key": key, "text": form.get("text", ""), "channel": form.get("channel_id"),
-             "response_url": form.get("response_url"), "user": form.get("user_id")}, key)
+             "response_url": form.get("response_url"), "user": form.get("user_id"), "team": form.get("team_id")}, key)
     return _resp(200)
 
 

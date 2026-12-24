@@ -41,3 +41,4 @@ ignore = ["S101", "S311", "E501", "RUF001", "RUF002", "RUF003", "B008"]
 "tests/*" = ["S", "B"]
 "evals/*" = ["S"]
 "scripts/*" = ["S"]
+"src/stepchallenge/apphub_*.py" = ["RUF100"]   # vendored from App Hub as-is

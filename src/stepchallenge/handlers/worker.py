@@ -21,7 +21,17 @@ import logging
 import re
 from datetime import date
 
-from stepchallenge import llm, messages, parse, people, state, stats_service, usage
+from stepchallenge import (
+    apphub_usage,
+    feedback_log,
+    llm,
+    messages,
+    parse,
+    people,
+    state,
+    stats_service,
+    usage,
+)
 from stepchallenge.domain import ledger, stats, weeks
 from stepchallenge.domain.ledger import LedgerError
 from stepchallenge.domain.weeks import WeekError
@@ -59,6 +69,10 @@ def handle_turn(msg: dict) -> None:
     sender = people.by_slack(msg.get("user"))
     if not sender:
         return
+    if feedback_log.handle_turn(msg, sender):      # "@step-challenge log this bug …" → App Hub, no model, no entry
+        return
+    apphub_usage.event(app="stepchallenge", action="slack_message", slack_user=sender.slack_user_id,
+                       slack_team=msg.get("team"))
     t = today()
     tw = ledger.thread_week(msg["channel"], msg.get("thread_ts"))      # a reply in a week's thread
     limits = load_config("app")["limits"]
@@ -131,6 +145,9 @@ def apply_entries(msg: dict, sender: people.Person, entries: list[parse.Entry], 
             continue
         r = ledger.set_entry(target.key, w, e.steps, source=source, by=sender.key, op=op)
         _saved(msg, sender, target, r)
+        if r.changed:
+            apphub_usage.event(app="stepchallenge", action="steps_logged", slack_user=sender.slack_user_id,
+                               slack_team=msg.get("team"))
         if r.changed:
             changed.add(w)
     if latest_for_sender:
@@ -308,6 +325,7 @@ def answer(question: str, week_hint: dict | None, t: date, *, base: date | None 
 
 
 def handle_slash(msg: dict) -> None:
+    apphub_usage.event(app="stepchallenge", action="slash_command", slack_user=msg.get("user"), slack_team=msg.get("team"))
     words = (msg.get("text") or "").strip().split()
     cmd = (words[0].lower() if words else "status")
     t = today()

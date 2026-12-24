@@ -1,9 +1,10 @@
-"""Web dashboard API (API Gateway HTTP API + Cognito JWT authorizer → Lambda). Read-only.
+"""Web dashboard API (API Gateway HTTP API + Cognito JWT authorizer → Lambda). Read-only, but for feedback.
 
 The caller must be a participant (verified Google email on a PERSON row). Routes:
   GET /api/me                 → {person, name, people, seasons, today, timezone, latest_week, open_weeks}
   GET /api/season/<year>      → domain.stats.season (weeks, standings, records, months, streaks)
   GET /api/alltime            → domain.stats.all_time (seasons, head-to-head, year over year)
+  POST /api/feedback          → the footer's "Report a problem or idea" → App Hub (apphub_feedback.web_submit)
 Logs carry route, status and duration only.
 """
 
@@ -43,9 +44,32 @@ def caller(event: dict) -> people.Person:
     return p
 
 
-def route(method: str, path: str, p: people.Person) -> dict:
+def feedback_submit(event: dict) -> dict:
+    from stepchallenge import apphub_feedback
+
+    claims = (((event.get("requestContext") or {}).get("authorizer") or {}).get("jwt") or {}).get("claims") or {}
+    body = event.get("body") or "{}"
+    if event.get("isBase64Encoded"):
+        import base64
+
+        body = base64.b64decode(body).decode()
+    try:
+        data = json.loads(body)
+    except ValueError as e:
+        raise HttpError(400, "bad json") from e
+    try:
+        fid = apphub_feedback.web_submit(app="stepchallenge", body=data, email=claims.get("email"))
+    except ValueError as e:
+        raise HttpError(400, str(e)) from e
+    log.info(json.dumps({"event": "feedback_logged", "id": fid, "via": "web"}))
+    return {"id": fid}
+
+
+def route(method: str, path: str, p: people.Person, event: dict | None = None) -> dict:
     tz = load_config("app")["timezone"]
     today = weeks.local_today(tz)
+    if method == "POST" and path == "/api/feedback":
+        return feedback_submit(event or {})
     if method != "GET":
         raise HttpError(405, "read-only")
     if path == "/api/me":
@@ -69,7 +93,7 @@ def handler(event, _context):
     method, path = http.get("method", "GET"), event.get("rawPath") or http.get("path") or ""
     status = 200
     try:
-        body = route(method, path, caller(event))
+        body = route(method, path, caller(event), event)
     except HttpError as e:
         status, body = e.status, {"error": str(e)}
     except Exception:
